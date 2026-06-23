@@ -89,7 +89,11 @@ class JmNetwork {
 
   String get baseUrl => "https://${domains[int.parse(appdata.settings[17])]}";
 
-  static const domainUrl = 'https://jmappc01-1308024008.cos.ap-guangzhou.myqcloud.com/server-2024.txt';
+  static const domainUrls = [
+    "https://rup4a04-c02.tos-cn-hongkong.bytepluses.com/newsvr-2025.txt",
+    "https://rup4a04-c01.tos-ap-southeast-1.bytepluses.com/newsvr-2025.txt",
+  ];
+
   static const domainSecret = [100, 105, 111, 115, 102, 106, 99, 107, 119, 112, 113, 112, 100, 102, 106, 107, 118, 110, 113, 81, 106, 115, 105, 107];
 
   static const kJmSecret = '185Hcomic3PAPP7R';
@@ -133,42 +137,76 @@ class JmNetwork {
     loginFromAppdata();
   }
 
-  Future<List<String>?> getApiDomains() async {
-    var dio = Dio(
-      BaseOptions(
-        headers: {
-          "Accept-Encoding": "gzip",
-          "Connection": "Keep-Alive",
-          "User-Agent": "okhttp/3.12.1"
-        },
-      )
+  Future<Res<dynamic>> getAppVersionCode() async {
+    var dio = logDio(
+        BaseOptions(
+          headers: {
+            ...getBaseHeaders(),
+            "Accept-Encoding": "gzip",
+            "user-agent": ua,
+          },
+        )
     );
     try {
-      var res = await dio.get(
-        "$domainUrl?time=${DateTime.now().year}${DateTime.now().month}${DateTime.now().day}",
-      );
+      var res = await dio.get("$baseUrl/static/jmapp3apk/version.json");
+      try {
+        String version = res.data['version'];
+        if (version.isNotEmpty) {
+          return Res(version);
+        } else {
+          return const Res.error("No version code in response.");
+        }
+      } catch (e) {
+        return Res(null, errorMessage: e.toString());
+      }
+    } catch (e) {
+      if (kDebugMode) {
+        print(e);
+      }
+      return Res(null, errorMessage: e.toString());
+    }
+  }
+
+  Future<List<String>> tryFetchAndDecrypt(String url) async {
+    var dio = Dio(
+        BaseOptions(
+          headers: {
+            ...getBaseHeaders(),
+            "user-agent": ua,
+          },
+        )
+    );
+    try {
+      var res = await dio.get(url);
       var jsonData = json.decode(convertData(
           res.data,
           String.fromCharCodes(domainSecret)
       )) as Map<String, dynamic>;
-      var urls = List<String>.from(jsonData['Server']);
-      return urls;
-    } on DioException catch (e) {
-      if (kDebugMode) {
-        print(e);
-      }
+      var domains = List<String>.from(jsonData['Server']);
+      domains = domains.sublist(0, 4);
+      return domains;
     } catch (e, s) {
       if (kDebugMode) {
         print(e);
       }
       LogManager.addLog(LogLevel.error, "Network", "$e\n$s");
+      return [];
     }
-    return null;
+  }
+
+  Future<Res<dynamic>> getApiDomains() async {
+    for(String url in domainUrls) {
+      var domains = await tryFetchAndDecrypt(url);
+      if (domains.isNotEmpty) {
+        return Res(domains);
+      }
+    }
+    return const Res.error("Failed to get JM api domains");
   }
 
   Future<int?> selectDomain() async {
     int time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    var dio = Dio(getHeader(time, post: true));
+    var dio = Dio(getApiOptions(time, post: true));
     dio.options.validateStatus = (status) {
       return true;
     };
@@ -210,7 +248,7 @@ class JmNetwork {
 
     int time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     var dio = CachedNetwork();
-    var options = getHeader(time);
+    var options = getApiOptions(time);
     options.validateStatus = (i) => i == 200 || i == 401;
     try {
       var res = await dio.getJm(url, options, time,
@@ -258,7 +296,7 @@ class JmNetwork {
     try {
       await setNetworkProxy();
       int time = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      var dio = logDio(getHeader(time, post: true));
+      var dio = logDio(getApiOptions(time, post: true));
       dio.interceptors.add(CookieManager(cookieJar));
       var res = await dio.post(url,
           options: Options(validateStatus: (i) => i == 200 || i == 401),
@@ -543,11 +581,15 @@ class JmNetwork {
           //跳过
         }
       });
+      // return Res(comics,
+      //     subData: comics.isEmpty
+      //         ? 0
+      //         : (int.parse(res.data["total"]) / res.data["content"].length)
+      //             .ceil());
       return Res(comics,
-          subData: comics.isEmpty
-              ? 0
-              : (int.parse(res.data["total"]) / res.data["content"].length)
-                  .ceil());
+            subData: comics.isEmpty
+                ? 0
+                : ((res.data["total"] as num) / res.data["content"].length).ceil());
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Data Analysis", "$e\n$s");
       Future.delayed(const Duration(microseconds: 500),
@@ -653,6 +695,14 @@ class JmNetwork {
       for (var s in res.data["tags"] ?? []) {
         tags.add(s);
       }
+      var works = <String>[];
+      for (var s in res.data["works"] ?? []) {
+        works.add(s);
+      }
+      var actors = <String>[];
+      for (var s in res.data["actors"] ?? []) {
+        actors.add(s);
+      }
       var related = <JmComicBrief>[];
       for (var c in res.data["related_list"] ?? []) {
         related.add(JmComicBrief(c["id"], c["author"] ?? "Unknown",
@@ -667,6 +717,8 @@ class JmNetwork {
           int.parse(res.data["total_views"] ?? "0"),
           series,
           tags,
+          works,
+          actors,
           related,
           res.data["liked"] ?? false,
           res.data["is_favorite"] ?? false,
@@ -701,6 +753,16 @@ class JmNetwork {
     } finally {
       _performingLogin = false;
       await updateImgUrl(int.parse(appdata.settings[37]) + 1);
+      if (appdata.settings[88] == "1") {
+        var res = await dailyChk();
+        LogManager.addLog(
+            res.error ? LogLevel.error : LogLevel.info,
+            "Network",
+            res.error
+                ? "JM auto check-in failed\n${res.errorMessage}"
+                : "JM auto check-in succeed\n${res.subData}"
+        );
+      }
     }
   }
 
@@ -854,7 +916,7 @@ class JmNetwork {
   /// 此函数未使用, 因为似乎所有漫画的scramble都一样
   Future<String?> getScramble(String id) async {
     var dio = Dio(
-        getHeader(DateTime.now().millisecondsSinceEpoch ~/ 1000, byte: false))
+        getApiOptions(DateTime.now().millisecondsSinceEpoch ~/ 1000, byte: false))
       ..interceptors.add(LogInterceptor());
     dio.interceptors.add(CookieManager(cookieJar));
     var res = await dio.get(
@@ -993,7 +1055,7 @@ class JmNetwork {
       String msg = res.data['msg'];
       if (res.error) {
         return Res(null, errorMessage: res.errorMessage);
-      } else if (msg.startsWith("今天已經簽到過了")
+      } else if (msg.startsWith("今天")
               || msg.contains("Jcoin")
               || msg.contains("EXP")) {
         return Res(true, subData: msg);
